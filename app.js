@@ -1,5 +1,5 @@
 'use strict';
-const APP_VERSION='0.9.4';
+const APP_VERSION='0.9.5';
 const $=id=>document.getElementById(id), app=$('app');
 const defaults=['Netflix','TV4 Play','SVT Play','Max'];let db,screen='list',sort='service',filter='active',draftStatus='rest',editing=null,openRow=null,photoBlob=null,photoURL=null,cropSource=null,cropRect=null,services=[],entries=[],draft={title:"",service:"",note:""};
 const escapeHTML=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
@@ -41,28 +41,65 @@ function renderCapture(){app.innerHTML='<div class="panel"><h2>Lägg till bild</
 async function onPhotoSelected(e){let file=e.target.files?.[0];if(!file)return;try{if(cropSource?.close)cropSource.close();cropSource=await createImageBitmap(file);cropRect=null;navigate('crop')}catch(err){console.error(err);notify('Kunde inte läsa bilden. Prova ett annat foto.')}}
 $('cameraInput').addEventListener('change',onPhotoSelected);
 $('libraryInput').addEventListener('change',onPhotoSelected);
-let cropRatio='16:9';
 function renderCrop(){
- app.innerHTML=`<h2>Välj bildyta</h2><p class="muted">Flytta ramen genom att dra i den. Ändra storlek med hörnen eller knapparna.</p><div class="crop-wrap" id="cropWrap"><div class="crop-stage" id="cropStage"><img id="cropImg" alt="Foto att beskära"><div class="crop-selection" id="selection"><span class="crop-handle nw" data-corner="nw"></span><span class="crop-handle ne" data-corner="ne"></span><span class="crop-handle sw" data-corner="sw"></span><span class="crop-handle se" data-corner="se"></span></div></div></div><div class="crop-controls"><label for="cropRatio">Ramformat</label><select id="cropRatio"><option value="16:9">Bred bild (16:9)</option><option value="4:3">Normal bild (4:3)</option><option value="free">Fri beskärning</option></select><div class="crop-tools"><button class="secondary" id="smaller">− Mindre ram</button><button class="secondary" id="larger">+ Större ram</button></div></div><div class="crop-bottom"><button id="usePhoto">✓ Använd bilden</button><button class="secondary" id="retake">Välj annan bild</button></div>`;
- let canvas=document.createElement('canvas');canvas.width=cropSource.width;canvas.height=cropSource.height;canvas.getContext('2d').drawImage(cropSource,0,0);$('cropImg').src=canvas.toDataURL('image/jpeg',.8);
- $('cropRatio').value=cropRatio;
- $('cropImg').onload=()=>{let w=$('cropStage').clientWidth,h=$('cropStage').clientHeight;let rw=w*.88,rh=rw/(16/9);if(rh>h*.75){rh=h*.75;rw=rh*16/9}cropRect={x:(w-rw)/2,y:(h-rh)/2,w:rw,h:rh};setCropRatio(cropRatio)};
- let start=null;let selection=$('selection');selection.addEventListener('pointerdown',e=>{if(!cropRect||start)return;e.preventDefault();start={x:e.clientX,y:e.clientY,rect:{...cropRect},corner:e.target.dataset.corner,pointer:e.pointerId};selection.setPointerCapture(e.pointerId)});
- selection.addEventListener('pointermove',e=>{if(!start||e.pointerId!==start.pointer)return;let w=$('cropStage').clientWidth,h=$('cropStage').clientHeight;let dx=e.clientX-start.x,dy=e.clientY-start.y,r=start.rect;if(start.corner){cropRect=dragCorner(r,start.corner,dx,dy,w,h,cropRatio)}else{cropRect={...r,x:Math.max(0,Math.min(w-r.w,r.x+dx)),y:Math.max(0,Math.min(h-r.h,r.y+dy))}}drawCrop()});for(let event of ['pointerup','pointercancel','lostpointercapture'])selection.addEventListener(event,e=>{if(start?.pointer===e.pointerId)start=null});
- $('cropRatio').onchange=e=>{cropRatio=e.target.value;setCropRatio(cropRatio)};
- $('smaller').onclick=()=>resizeCrop(.82);$('larger').onclick=()=>resizeCrop(1.18);$('retake').onclick=()=>navigate('capture');
- $('usePhoto').onclick=async()=>{if(!cropRect)return;let w=$('cropStage').clientWidth,h=$('cropStage').clientHeight;if(!w||!h)return;let sx=cropRect.x/w*cropSource.width,sy=cropRect.y/h*cropSource.height,sw=cropRect.w/w*cropSource.width,sh=cropRect.h/h*cropSource.height;let scale=Math.min(1,1100/sw),out=document.createElement('canvas');out.width=Math.max(1,Math.round(sw*scale));out.height=Math.max(1,Math.round(sh*scale));out.getContext('2d').drawImage(cropSource,sx,sy,sw,sh,0,0,out.width,out.height);photoBlob=await new Promise(r=>out.toBlob(r,'image/jpeg',.83));if(!photoBlob){notify('Kunde inte spara bilden');return}releasePreview();photoURL=URL.createObjectURL(photoBlob);cropSource.close?.();navigate('edit')};
+ app.innerHTML=`<section class="crop-screen" id="cropScreen"><h2>Välj bildyta</h2><p class="muted">Dra i ramen för att flytta den. Dra i något av de fyra gula hörnen för att ändra storlek och form. Tryck sedan på Använd bilden.</p><div class="crop-wrap" id="cropWrap"><div class="crop-stage" id="cropStage"><img id="cropImg" alt="Foto att beskära"><div class="crop-selection" id="selection" hidden><span class="crop-handle nw" data-corner="nw"></span><span class="crop-handle ne" data-corner="ne"></span><span class="crop-handle sw" data-corner="sw"></span><span class="crop-handle se" data-corner="se"></span></div></div></div><div class="crop-bottom"><button id="usePhoto" disabled>✓ Använd bilden</button><button class="secondary" id="retake">Välj annan bild</button></div></section>`;
+ const stage=$('cropStage'),selection=$('selection'),img=$('cropImg'),use=$('usePhoto'),cropScreen=$('cropScreen');
+ let start=null,previousW=0,previousH=0;
+ cropRect=null;
+ // Only intercept gestures inside the crop screen; leave page zoom elsewhere available.
+ for(const type of ['gesturestart','gesturechange','gestureend'])cropScreen.addEventListener(type,e=>e.preventDefault(),{passive:false});
+ stage.style.width=`min(100%, ${46*cropSource.width/cropSource.height}dvh)`;
+ function syncCrop(){
+  const {width:w,height:h}=stage.getBoundingClientRect();
+  if(!w||!h)return false;
+  if(!cropRect){
+   const rw=w*.88,rh=h*.76;
+   cropRect={x:(w-rw)/2,y:(h-rh)/2,w:rw,h:rh};
+  }else if(previousW!==w||previousH!==h){
+   cropRect={x:cropRect.x*w/previousW,y:cropRect.y*h/previousH,w:cropRect.w*w/previousW,h:cropRect.h*h/previousH};
+   start=null;
+  }
+  previousW=w;previousH=h;
+  return true;
+ }
+ function drawCrop(){
+  Object.assign(selection.style,{left:cropRect.x/previousW*100+'%',top:cropRect.y/previousH*100+'%',width:cropRect.w/previousW*100+'%',height:cropRect.h/previousH*100+'%'});
+ }
+ let canvas=document.createElement('canvas');canvas.width=cropSource.width;canvas.height=cropSource.height;canvas.getContext('2d').drawImage(cropSource,0,0);
+ img.onload=()=>{if(!stage.isConnected||!syncCrop())return;drawCrop();selection.hidden=false;use.disabled=false};
+ img.src=canvas.toDataURL('image/jpeg',.8);
+ selection.addEventListener('pointerdown',e=>{
+  if(start||use.disabled||e.button!==0||!syncCrop())return;
+  e.preventDefault();start={x:e.clientX,y:e.clientY,rect:{...cropRect},corner:e.target.dataset.corner,pointer:e.pointerId};
+  selection.setPointerCapture(e.pointerId);
+ });
+ selection.addEventListener('pointermove',e=>{
+  if(!start||e.pointerId!==start.pointer)return;
+  e.preventDefault();
+  if(!syncCrop()||!start)return;
+  const w=previousW,h=previousH,dx=e.clientX-start.x,dy=e.clientY-start.y,r=start.rect;
+  cropRect=start.corner?dragCorner(r,start.corner,dx,dy,w,h):{...r,x:Math.max(0,Math.min(w-r.w,r.x+dx)),y:Math.max(0,Math.min(h-r.h,r.y+dy))};
+  drawCrop();
+ });
+ for(const type of ['pointerup','pointercancel','lostpointercapture'])selection.addEventListener(type,e=>{if(start?.pointer===e.pointerId)start=null});
+ $('retake').onclick=()=>navigate('capture');
+ use.onclick=async()=>{
+  if(use.disabled||!syncCrop())return;
+  use.disabled=true;
+  const sx=cropRect.x/previousW*cropSource.width,sy=cropRect.y/previousH*cropSource.height,sw=cropRect.w/previousW*cropSource.width,sh=cropRect.h/previousH*cropSource.height;
+  let scale=Math.min(1,1100/sw),out=document.createElement('canvas');out.width=Math.max(1,Math.round(sw*scale));out.height=Math.max(1,Math.round(sh*scale));out.getContext('2d').drawImage(cropSource,sx,sy,sw,sh,0,0,out.width,out.height);
+  photoBlob=await new Promise(r=>out.toBlob(r,'image/jpeg',.83));
+  if(!photoBlob){use.disabled=false;notify('Kunde inte spara bilden');return}
+  releasePreview();photoURL=URL.createObjectURL(photoBlob);cropSource.close?.();navigate('edit');
+ };
 }
-function setCropRatio(ratio){if(!cropRect)return;let w=$('cropStage').clientWidth,h=$('cropStage').clientHeight;let cx=cropRect.x+cropRect.w/2,cy=cropRect.y+cropRect.h/2;if(ratio!=='free'){let r=ratio==='16:9'?16/9:4/3;let rw=Math.min(cropRect.w,w*.94),rh=rw/r;if(rh>h*.92){rh=h*.92;rw=rh*r}cropRect.w=rw;cropRect.h=rh}cropRect.x=Math.max(0,Math.min(w-cropRect.w,cx-cropRect.w/2));cropRect.y=Math.max(0,Math.min(h-cropRect.h,cy-cropRect.h/2));drawCrop()}
-function drawCrop(){let el=$('selection');if(!el||!cropRect)return;Object.assign(el.style,{left:cropRect.x+'px',top:cropRect.y+'px',width:cropRect.w+'px',height:cropRect.h+'px'})}
-function dragCorner(r,corner,dx,dy,w,h,ratio){
+function dragCorner(r,corner,dx,dy,w,h){
  const east=corner.includes('e'),south=corner.includes('s'),ax=east?r.x:r.x+r.w,ay=south?r.y:r.y+r.h;
  const maxW=east?w-ax:ax,maxH=south?h-ay:ay;
- let nw=r.w+(east?dx:-dx),nh=r.h+(south?dy:-dy);
- if(ratio==='free'){nw=Math.min(maxW,Math.max(Math.min(32,maxW),nw));nh=Math.min(maxH,Math.max(Math.min(32,maxH),nh))}else{const k=ratio==='16:9'?16/9:4/3;const max=Math.min(maxW,maxH*k);nw=Math.min(max,Math.max(Math.min(40,max),(nw+nh/k)/(1+1/(k*k))));nh=nw/k}
+ const nw=Math.min(maxW,Math.max(Math.min(32,maxW),r.w+(east?dx:-dx)));
+ const nh=Math.min(maxH,Math.max(Math.min(32,maxH),r.h+(south?dy:-dy)));
  return {x:east?ax:ax-nw,y:south?ay:ay-nh,w:nw,h:nh};
 }
-function resizeCrop(f){if(!cropRect)return;let w=$('cropStage').clientWidth,h=$('cropStage').clientHeight,cx=cropRect.x+cropRect.w/2,cy=cropRect.y+cropRect.h/2;let max=Math.min(w/cropRect.w,h/cropRect.h),min=Math.min(max,Math.max(32/cropRect.w,32/cropRect.h));let scale=Math.min(max,Math.max(min,f));cropRect.w*=scale;cropRect.h*=scale;cropRect.x=Math.max(0,Math.min(w-cropRect.w,cx-cropRect.w/2));cropRect.y=Math.max(0,Math.min(h-cropRect.h,cy-cropRect.h/2));drawCrop()}
 function renderEdit(){let e=editing;app.innerHTML=`<div class="panel">${photoURL?`<img class="preview" src="${photoURL}" alt="Beskuren programbild">`:`<img class="preview" src="${systemImage}" alt="Systembild Vilande">`}<button class="full secondary" id="changePhoto">📷 ${photoURL?'Byt bild':'Välj bild'}</button><label class="field" for="title">Titel (frivillig)</label><input id="title" maxlength="150" placeholder="Programmets namn" value="${escapeHTML(draft.title)}"><label class="field" for="service">Tjänst</label><select id="service"><option value="" ${!draft.service?'selected':''}>Okänd tjänst</option>${services.map(s=>`<option value="${escapeHTML(s)}" ${draft.service===s?'selected':''}>${escapeHTML(s)}</option>`).join('')}</select><button class="full secondary" id="inlineService">+ Lägg till en ny tjänst</button><div id="inlineServicePanel" class="hint hidden"><label class="field" for="newInlineService">Namn på ny tjänst</label><input id="newInlineService" maxlength="70" placeholder="T.ex. Viaplay"><div class="row"><button id="saveInlineService">Lägg till</button><button class="secondary" id="cancelInlineService">Avbryt</button></div></div><label class="field" for="note">Notering (frivillig)</label><textarea id="note" placeholder="T.ex. säsong 2, avsnitt 4">${escapeHTML(draft.note)}</textarea><button class="full" id="save">Spara</button><button class="full secondary" id="abort">Avbryt</button></div>`;
  const remember=()=>{draft={title:$('title').value,service:$('service').value,note:$('note').value}};
  $('changePhoto').onclick=()=>{remember();navigate('capture')};$('abort').onclick=()=>{releasePreview();navigate('list')};
