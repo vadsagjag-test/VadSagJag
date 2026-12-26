@@ -1,11 +1,14 @@
 'use strict';
-const APP_VERSION='0.9.9';
+const APP_VERSION='0.9.10';
 const $=id=>document.getElementById(id), app=$('app');
 const defaults=['Netflix','TV4 Play','SVT Play','Max'];
 const defaultCategories=['Action','Barn och familj','Dokumentär','Drama','Komedi','Kriminal','Romantik','Science fiction','Skräck','Thriller','Äventyr'];
 let categories=[],searchText='',searchCategory='',editReturn='list',editPosition=null;let db,screen='list',sort='service',filter='active',draftStatus='rest',editing=null,openRow=null,photoBlob=null,photoURL=null,cropSource=null,cropRect=null,services=[],entries=[],draft={title:"",service:"",note:""};
 const escapeHTML=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 let listPhotoURLs=[];
+const BATCH_SIZE=25;
+let listPeriod='all',searchPeriod='all',activeBatch=null;
+const batchLimits={list:BATCH_SIZE,search:BATCH_SIZE};
 // Text changes are stored separately so an existing photo is never rewritten.
 let entryEdits=new Map();
 function releaseListPhotos(){const old=listPhotoURLs;listPhotoURLs=[];setTimeout(()=>{for(const u of old)URL.revokeObjectURL(u)},5000)}
@@ -28,6 +31,8 @@ function transact(store,mode,fn){return new Promise((resolve,reject)=>{let tx=db
 async function refresh(){categories=(await transact('categories','readonly',s=>s.getAll())).map(x=>x.name).sort((a,b)=>a.localeCompare(b,'sv'));services=(await transact('services','readonly',s=>s.getAll())).map(x=>x.name).sort((a,b)=>a.localeCompare(b,'sv'));entryEdits=new Map((await transact('entryEdits','readonly',s=>s.getAll())).map(x=>[x.id,x]));entries=(await transact('entries','readonly',s=>s.getAll())).map(e=>({...e,...(entryEdits.get(e.id)||{})})).sort((a,b)=>b.created-a.created)}
 function navigate(to,position=null){
  if((screen==='list'||screen==='search')&&to!==screen)releaseListPhotos();
+ stopBatch();
+ if(!position&&(to==='list'||to==='search'))batchLimits[to]=BATCH_SIZE;
  screen=to;openRow=null;render();
  if(position)restorePosition(position);else scrollTopOfView();
 }
@@ -43,6 +48,7 @@ function restorePosition(position,revealActions=false){
  if(!position||position.screen!==screen)return false;
  const scroller=resultsScroller(),sidebar=sidebarScroller();
  if(!scroller)return false;
+ if(position.id)ensureRenderedRow(position.id);
  if(sidebar)sidebar.scrollTop=position.sidebarTop;
  app.scrollTop=position.mainTop;
  scroller.scrollTop=position.top;
@@ -65,7 +71,7 @@ function restorePosition(position,revealActions=false){
 }
 function renderKeepingPosition(id){const position=capturePosition(id);render();restorePosition(position)}
 function positionNewEntry(id){
- const row=findVisibleRow(id);
+ const row=ensureRenderedRow(id);
  if(!row)return false;
  const group=row.previousElementSibling;
  // Keep the new post and, if space permits, its service heading visible.
@@ -73,7 +79,7 @@ function positionNewEntry(id){
  return restorePosition({screen:'list',id,mainTop:0,top:0,sidebarTop:0,offset});
 }
 
-function render(){const headings={list:'VadSågJag',menu:'Meny',services:'Hantera tjänster',categories:'Hantera kategorier',search:'Sök kom-ihåg',capture:'Ta bild',crop:'Beskär bilden',edit:editing?'Ändra program':'Ny kom-ihåg',help:'Hjälp',about:'Om VadSågJag',backup:'Säkerhetskopiering'};$('heading').textContent=headings[screen]||'VadSågJag';$('back').style.visibility=screen==='list'?'hidden':'visible';$('fab').classList.toggle('hidden',screen!=='list');$('navList').classList.toggle('active',screen==='list'||screen==='search');$('searchBtn').classList.toggle('hidden',screen!=='list'&&screen!=='search');$('navMenu').classList.toggle('active',screen==='menu'||screen==='services'||screen==='categories');const views={list:renderList,menu:renderMenu,services:renderServices,categories:renderCategories,search:renderSearch,capture:renderCapture,crop:renderCrop,edit:renderEdit,help:renderHelp,about:renderAbout,backup:renderBackup};views[screen]?.()}
+function render(){const headings={list:'VadSågJag',menu:'Meny',services:'Hantera tjänster',categories:'Hantera kategorier',data:'Databasinformation',search:'Sök kom-ihåg',capture:'Ta bild',crop:'Beskär bilden',edit:editing?'Ändra program':'Ny kom-ihåg',help:'Hjälp',about:'Om VadSågJag',backup:'Säkerhetskopiering'};$('heading').textContent=headings[screen]||'VadSågJag';$('back').style.visibility=screen==='list'?'hidden':'visible';$('fab').classList.toggle('hidden',screen!=='list');$('navList').classList.toggle('active',screen==='list'||screen==='search');$('searchBtn').classList.toggle('hidden',screen!=='list'&&screen!=='search');$('navMenu').classList.toggle('active',screen==='menu'||screen==='services'||screen==='categories'||screen==='data');const views={list:renderList,menu:renderMenu,services:renderServices,categories:renderCategories,data:renderDataInfo,search:renderSearch,capture:renderCapture,crop:renderCrop,edit:renderEdit,help:renderHelp,about:renderAbout,backup:renderBackup};views[screen]?.()}
 const labels={active:'Aktiv',rest:'PåG',done:'Klar',pending:'Vilande'};
 const statusOf=e=>Object.hasOwn(labels,e.status)?e.status:e.active===true?'active':'rest';
 const validRating=r=>r===null||Number.isInteger(r)&&(r===-1||r>=1&&r<=5);
@@ -93,10 +99,97 @@ const lengthText=m=>m===0?'Okänd längd':Number.isInteger(m)&&m>0?[Math.floor(m
 const metaText=e=>[categoryOf(e).join(' / '),e.year===0?'Okänt år':e.year||'',lengthText(e.durationMinutes)].filter(Boolean).join(' · ');
 const statusDate=e=>Number.isFinite(e.statusChanged)&&e.statusChanged>0?new Date(e.statusChanged).toLocaleDateString('sv-SE'):'Okänt datum';
 const folded=s=>String(s??'').toLocaleLowerCase('sv').trim();
-function findEntries(query,category){const q=folded(query);return entries.filter(e=>(!category||categoryOf(e).includes(category))&&(!q||[e.title,e.service,e.note,...categoryOf(e)].some(t=>folded(t).includes(q))))}
+function knownClassificationDate(e){return Number.isFinite(e.statusChanged)&&e.statusChanged>0&&Number.isFinite(new Date(e.statusChanged).getTime())}
+function matchesPeriod(e,period,now=Date.now()){
+ if(period==='all')return true;
+ if(statusOf(e)!=='done')return false;
+ const known=knownClassificationDate(e);
+ if(period==='unknown')return !known;
+ if(!known)return false;
+ const date=new Date(e.statusChanged);
+ if(period==='last30')return e.statusChanged>=now-30*DAY&&e.statusChanged<=now;
+ if(period==='last12'){const cutoff=new Date(now);cutoff.setFullYear(cutoff.getFullYear()-1);return e.statusChanged>=cutoff.getTime()&&e.statusChanged<=now}
+ return String(date.getFullYear())===period;
+}
+function periodOptions(selected){
+ const years=new Set(entries.filter(e=>statusOf(e)==='done'&&knownClassificationDate(e)).map(e=>String(new Date(e.statusChanged).getFullYear())));
+ if(/^\d{4}$/.test(selected))years.add(selected);
+ const choices=[['all','Alla år'], ...[...years].sort((a,b)=>Number(b)-Number(a)).map(y=>[y,y]),['last30','Senaste 30 dagarna'],['last12','Senaste 12 månaderna'],['unknown','Okänt datum']];
+ return choices.map(([v,label])=>`<option value="${v}" ${v===selected?'selected':''}>${label}</option>`).join('');
+}
+function findEntries(query,category,period='all'){
+ const q=folded(query),now=Date.now();
+ return entries.filter(e=>matchesPeriod(e,period,now)&&(!category||categoryOf(e).includes(category))&&(!q||[e.title,e.service,e.note,...categoryOf(e)].some(t=>folded(t).includes(q))))
+}
+function listEntries(){
+ const now=Date.now(),visible=entries.filter(e=>(filter==='all'||statusOf(e)===filter)&&(filter!=='done'||matchesPeriod(e,listPeriod,now)));
+ if(sort==='date')return visible;
+ return visible.slice().sort((a,b)=>(a.service||'').localeCompare(b.service||'','sv'));
+}
 const systemImage='data:image/svg+xml,'+encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" width="640" height="360" viewBox="0 0 640 360"><rect width="640" height="360" fill="#fff1b8"/><rect x="280" y="45" width="80" height="100" rx="8" fill="none" stroke="#66501c" stroke-width="6"/><path d="M295 70h50m-50 22h50m-50 22h35" stroke="#66501c" stroke-width="5"/><text x="320" y="220" text-anchor="middle" font-family="sans-serif" font-size="64" fill="#66501c">Vilande</text><text x="320" y="270" text-anchor="middle" font-family="sans-serif" font-size="28" fill="#66501c">Att undersöka vidare</text></svg>');
-function rowHTML(e){let src=e.photo?URL.createObjectURL(e.photo):systemImage;if(e.photo)listPhotoURLs.push(src);return `<div class="entry${' entry-'+statusOf(e)}" data-id="${e.id}" tabindex="0" role="button" aria-label="Visa alternativ för ${escapeHTML(e.title||'Utan titel')}">${src?`<button class="thumb-button" data-photo="${e.id}" aria-label="Förstora bilden för ${escapeHTML(e.title||'Utan titel')}"><img src="${src}" alt="Foto av TV-program"></button>`:'<div class="placeholder"></div>'}<div class="content"><strong>${escapeHTML(e.title||'Utan titel')}</strong><small>${escapeHTML(e.service||'Okänd tjänst')} · ${new Date(e.created).toLocaleDateString('sv-SE')}</small><small class="status-label">${labels[statusOf(e)]} · ${statusDate(e)}</small>${metaText(e)?`<small>${escapeHTML(metaText(e))}</small>`:''}${visibleRating(e)}${e.note?`<small>${escapeHTML(e.note)}</small>`:''}</div><span class="arrow">‹</span></div>${openRow===e.id?actionHTML(e.id):''}`}
-function renderList(){let visible=entries.filter(e=>filter==='all'||statusOf(e)===filter);let previousPhotos=listPhotoURLs;listPhotoURLs=[];let html=`<div class="toolbar"><button class="${sort==='service'?'active':''}" data-sort="service">Per tjänst</button><button class="${sort==='date'?'active':''}" data-sort="date">Senast tillagd</button></div><div class="toolbar filters">${[['all','Alla'],['active','Aktiv'],['rest','PåG'],['done','Klar'],['pending','Vilande']].map(([k,v])=>`<button data-filter="${k}" class="${filter===k?'active':''}">${v}</button>`).join('')}</div>`;if(!visible.length)html+='<div class="empty"><h2>Inga program i detta urval</h2><p>Välj Alla för att se övriga program, eller tryck på +.</p></div>';else if(sort==='date')html+=visible.map(rowHTML).join('');else for(let s of [...new Set(visible.map(e=>e.service))].sort((a,b)=>a.localeCompare(b,'sv'))){let es=visible.filter(e=>e.service===s);if(es.length)html+=`<div class="group">${escapeHTML(s||'Okänd tjänst')} (${es.length})</div>`+es.map(rowHTML).join('')}app.innerHTML=reminderHTML()+html;bindReminder();setTimeout(()=>previousPhotos.forEach(u=>URL.revokeObjectURL(u)),5000);app.querySelectorAll('[data-filter]').forEach(b=>b.onclick=()=>{filter=b.dataset.filter;openRow=null;render()});app.querySelectorAll('[data-sort]').forEach(b=>b.onclick=()=>{sort=b.dataset.sort;render()});bindEntryRows(app)}
+function rowHTML(e){let src=e.photo?URL.createObjectURL(e.photo):systemImage;if(e.photo)listPhotoURLs.push(src);return `<div class="entry${' entry-'+statusOf(e)}" data-id="${e.id}" tabindex="0" role="button" aria-label="Visa alternativ för ${escapeHTML(e.title||'Utan titel')}">${src?`<button class="thumb-button" data-photo="${e.id}" aria-label="Förstora bilden för ${escapeHTML(e.title||'Utan titel')}"><img src="${src}" loading="lazy" decoding="async" alt="Foto av TV-program"></button>`:'<div class="placeholder"></div>'}<div class="content"><strong>${escapeHTML(e.title||'Utan titel')}</strong><small>${escapeHTML(e.service||'Okänd tjänst')} · ${new Date(e.created).toLocaleDateString('sv-SE')}</small><small class="status-label">${labels[statusOf(e)]} · ${statusDate(e)}</small>${metaText(e)?`<small>${escapeHTML(metaText(e))}</small>`:''}${visibleRating(e)}${e.note?`<small>${escapeHTML(e.note)}</small>`:''}</div><span class="arrow">‹</span></div>${openRow===e.id?actionHTML(e.id):''}`}
+// Keep searching in the entire in-memory index; render images and rows in batches.
+function stopBatch(){if(activeBatch?.observer)activeBatch.observer.disconnect();activeBatch=null}
+function batchMarkup(items,from,to,grouped,counts){
+ let html='';
+ for(let i=from;i<to;i++){
+  const e=items[i],service=e.service||'';
+  if(grouped&&(i===0||(items[i-1].service||'')!==service))html+=`<div class="group">${escapeHTML(service||'Okänd tjänst')} (${counts.get(service)})</div>`;
+  html+=rowHTML(e);
+ }
+ return html;
+}
+function startBatch(items,root,more,grouped,view){
+ stopBatch();
+ const counts=new Map();
+ if(grouped)for(const e of items){const key=e.service||'';counts.set(key,(counts.get(key)||0)+1)}
+ const state={items,root,more,grouped,view,counts,count:0,observer:null,scroller:resultsScroller()};
+ activeBatch=state;
+ more.onclick=()=>appendBatch(state);
+ appendBatch(state,batchLimits[view]);
+}
+function appendBatch(state,target=state.count+BATCH_SIZE){
+ if(state!==activeBatch)return;
+ const end=Math.min(state.items.length,Math.max(state.count,target));
+ if(end>state.count){
+  const template=document.createElement('template');
+  template.innerHTML=batchMarkup(state.items,state.count,end,state.grouped,state.counts);
+  bindEntryRows(template.content);
+  state.root.append(template.content);
+  state.count=end;
+  batchLimits[state.view]=Math.max(BATCH_SIZE,end);
+ }
+ const remaining=state.items.length-state.count;
+ state.more.hidden=remaining===0;
+ state.more.textContent=remaining>0?'Visa fler ('+Math.min(BATCH_SIZE,remaining)+' av '+remaining+' kvar)':'';
+ if(state.observer){state.observer.disconnect();state.observer=null}
+ if(remaining&&typeof IntersectionObserver==='function'){
+  const observer=new IntersectionObserver(records=>{if(state===activeBatch&&state.observer===observer&&records.some(record=>record.isIntersecting))appendBatch(state)}, {root:state.scroller,rootMargin:'0px 0px 120px 0px'});
+  state.observer=observer;
+  observer.observe(state.more);
+ }
+}
+function ensureRenderedRow(id){
+ let row=findVisibleRow(id);
+ if(row||!activeBatch||!id)return row;
+ const index=activeBatch.items.findIndex(e=>e.id===id);
+ if(index>=activeBatch.count){appendBatch(activeBatch,Math.ceil((index+1)/BATCH_SIZE)*BATCH_SIZE);row=findVisibleRow(id)}
+ return row;
+}
+function renderList(){
+ stopBatch();releaseListPhotos();
+ const visible=listEntries();
+ let html=`<div class="toolbar"><button class="${sort==='service'?'active':''}" data-sort="service">Per tjänst</button><button class="${sort==='date'?'active':''}" data-sort="date">Senast tillagd</button></div><div class="toolbar filters">${[['all','Alla'],['active','Aktiv'],['rest','PåG'],['done','Klar'],['pending','Vilande']].map(([k,v])=>`<button data-filter="${k}" class="${filter===k?'active':''}">${v}</button>`).join('')}</div>`;
+ if(filter==='done')html+=`<div class="period-control"><label for="listPeriod">Avslutade under</label><select id="listPeriod">${periodOptions(listPeriod)}</select></div>`;
+ html+='<div id="listItems"></div><button id="listMore" class="full secondary load-more" hidden>Visa fler</button>';
+ app.innerHTML=reminderHTML()+html;bindReminder();
+ if(!visible.length)$('listItems').innerHTML='<div class="empty"><h2>Inga program i detta urval</h2><p>Välj ett annat filter eller Alla för att se övriga program.</p></div>';
+ startBatch(visible,$('listItems'),$('listMore'),sort==='service','list');
+ const reset=()=>{openRow=null;batchLimits.list=BATCH_SIZE;render();scrollTopOfView()};
+ app.querySelectorAll('[data-filter]').forEach(b=>b.onclick=()=>{filter=b.dataset.filter;reset()});
+ app.querySelectorAll('[data-sort]').forEach(b=>b.onclick=()=>{sort=b.dataset.sort;reset()});
+ if($('listPeriod'))$('listPeriod').onchange=e=>{listPeriod=e.target.value;reset()};
+}
 function actionHTML(id){return `<div class="actions"><button class="secondary" data-edit="${escapeHTML(id)}">Ändra</button><button class="danger" data-delete="${escapeHTML(id)}">Ta bort</button></div>`}
 function bindActions(root){
  root.querySelectorAll('[data-edit]').forEach(b=>b.onclick=()=>startEdit(b.dataset.edit));
@@ -128,19 +221,22 @@ function bindEntryRows(root){
  bindActions(root);
 }
 function renderSearch(){
+ stopBatch();
  if(searchCategory&&!categories.includes(searchCategory))searchCategory='';
- app.innerHTML=`<div class="search-layout"><aside class="search-sidebar"><label class="sr-only" for="searchText">Sök program</label><input id="searchText" type="search" placeholder="Sök..." autocomplete="off" value="${escapeHTML(searchText)}"><div class="search-categories"><button data-category="" class="category-button">Alla kategorier</button>${categories.map(c=>`<button data-category="${escapeHTML(c)}" class="category-button">${escapeHTML(c)}</button>`).join('')}</div></aside><section class="search-results" aria-label="Sökresultat"><p id="resultCount" class="muted" aria-live="polite"></p><div id="resultList"></div></section></div>`;
+ app.innerHTML=`<div class="search-layout"><aside class="search-sidebar"><label class="sr-only" for="searchText">Sök program</label><input id="searchText" type="search" placeholder="Sök..." autocomplete="off" value="${escapeHTML(searchText)}"><div class="period-control search-period"><label for="searchPeriod">Avslutade under</label><select id="searchPeriod">${periodOptions(searchPeriod)}</select><small class="muted">Alla år = alla statusar</small></div><div class="search-categories"><button data-category="" class="category-button">Alla kategorier</button>${categories.map(c=>`<button data-category="${escapeHTML(c)}" class="category-button">${escapeHTML(c)}</button>`).join('')}</div></aside><section class="search-results" aria-label="Sökresultat"><p id="resultCount" class="muted" aria-live="polite"></p><div id="resultList"></div><button id="searchMore" class="full secondary load-more" hidden>Visa fler</button></section></div>`;
  const buttons=[...app.querySelectorAll('[data-category]')];
- function update(){
-  const found=findEntries(searchText,searchCategory),previous=listPhotoURLs;listPhotoURLs=[];
+ function update(reset=false){
+  stopBatch();releaseListPhotos();
+  if(reset){openRow=null;batchLimits.search=BATCH_SIZE;resultsScroller().scrollTop=0}
+  const found=findEntries(searchText,searchCategory,searchPeriod);
   $('resultCount').textContent=found.length+' '+(found.length===1?'träff':'träffar');
-  $('resultList').innerHTML=found.length?found.map(rowHTML).join(''):'<p class="muted">Ingen träff.</p>';
-  setTimeout(()=>previous.forEach(u=>URL.revokeObjectURL(u)),5000);
+  $('resultList').innerHTML=found.length?'':'<p class="muted">Ingen träff.</p>';
   buttons.forEach(b=>b.setAttribute('aria-pressed',String(b.dataset.category===searchCategory)));
-  bindEntryRows($('resultList'));
+  startBatch(found,$('resultList'),$('searchMore'),false,'search');
  }
- $('searchText').addEventListener('input',e=>{searchText=e.target.value;openRow=null;update();resultsScroller().scrollTop=0});
- buttons.forEach(b=>b.onclick=()=>{searchCategory=b.dataset.category;openRow=null;update();resultsScroller().scrollTop=0});
+ $('searchText').addEventListener('input',e=>{searchText=e.target.value;update(true)});
+ $('searchPeriod').onchange=e=>{searchPeriod=e.target.value;update(true)};
+ buttons.forEach(b=>b.onclick=()=>{searchCategory=b.dataset.category;update(true)});
  update();
 }
 function chooseRating(e,parent){
@@ -192,7 +288,7 @@ function showPhoto(id){
  overlay.querySelector('#closePhoto').focus();
 }
 async function shareEntry(e){const text=[e.title||'Programtips',e.service||'Okänd tjänst',metaText(e),statusOf(e)==='done'&&ratingOf(e)!==null?'Betyg: '+ratingText(ratingOf(e)):'',e.note].filter(Boolean).join(' – ');try{let file=e.photo?new File([e.photo],'VadSagJag.'+(e.photo.type==='image/png'?'png':e.photo.type==='image/webp'?'webp':'jpg'),{type:e.photo.type}):null;if(file&&navigator.canShare?.({files:[file],text}))await navigator.share({files:[file],text});else if(navigator.share){if(file&&!confirm('Bilddelning stöds inte här. Dela endast text?'))return;await navigator.share({text})}else{await navigator.clipboard.writeText(text);notify('Text kopierad. Klistra in i Meddelanden.')}}catch(err){if(err.name!=='AbortError')notify('Kunde inte dela programmet')}}
-function renderMenu(){app.innerHTML='<p class="muted">Välj vad du vill göra.</p><button class="menu-item" id="manage">Hantera tjänster <span>›</span></button><button class="menu-item" id="manageCategories">Hantera kategorier <span>›</span></button><button class="menu-item" id="manageEntries">Hantera kom-ihåg-poster <span>›</span></button><button class="menu-item" id="add">Registrera nytt kom-ihåg <span>›</span></button><button class="menu-item" id="backup">Säkerhetskopiera <span>›</span></button><button class="menu-item" id="help">Hjälp <span>›</span></button><button class="menu-item" id="about">Om appen <span>›</span></button>';$('manage').onclick=()=>navigate('services');$('manageCategories').onclick=()=>navigate('categories');$('manageEntries').onclick=()=>navigate('list');$('add').onclick=startNew;$('backup').onclick=()=>navigate('backup');$('help').onclick=()=>navigate('help');$('about').onclick=()=>navigate('about')}
+function renderMenu(){app.innerHTML='<p class="muted">Välj vad du vill göra.</p><button class="menu-item" id="manage">Hantera tjänster <span>›</span></button><button class="menu-item" id="manageCategories">Hantera kategorier <span>›</span></button><button class="menu-item" id="manageEntries">Hantera kom-ihåg-poster <span>›</span></button><button class="menu-item" id="add">Registrera nytt kom-ihåg <span>›</span></button><button class="menu-item" id="backup">Säkerhetskopiera <span>›</span></button><button class="menu-item" id="dataInfo">Databasinformation <span>›</span></button><button class="menu-item" id="help">Hjälp <span>›</span></button><button class="menu-item" id="about">Om appen <span>›</span></button>';$('manage').onclick=()=>navigate('services');$('manageCategories').onclick=()=>navigate('categories');$('manageEntries').onclick=()=>navigate('list');$('add').onclick=startNew;$('backup').onclick=()=>navigate('backup');$('dataInfo').onclick=()=>navigate('data');$('help').onclick=()=>navigate('help');$('about').onclick=()=>navigate('about')}
 function renderServices(){app.innerHTML=`<div class="panel"><p class="muted">Lägg till egna kanaler och streamingtjänster.</p>${services.map(s=>`<div class="service-row"><strong>${escapeHTML(s)}</strong><button class="danger" data-remove="${escapeHTML(s)}" aria-label="Ta bort ${escapeHTML(s)}">Ta bort</button></div>`).join('')}<label class="field" for="serviceName">Ny tjänst</label><input id="serviceName" placeholder="T.ex. Viaplay" maxlength="70"><button class="full" id="addService">+ Lägg till tjänst</button></div>`;$('addService').onclick=async()=>{let name=$('serviceName').value.trim();if(!name)return notify('Ange tjänstens namn');if(services.some(s=>s.toLowerCase()===name.toLowerCase()))return notify('Tjänsten finns redan');await transact('services','readwrite',s=>s.put({name}));await refresh();render()};app.querySelectorAll('[data-remove]').forEach(b=>b.onclick=async()=>{let name=b.dataset.remove;if(entries.some(e=>e.service===name))return notify('Tjänsten används av sparade program');if(confirm('Ta bort '+name+'?')){await transact('services','readwrite',s=>s.delete(name));await refresh();render()}})}
 function renderCategories(){
  app.innerHTML=`<div class="panel"><p class="muted">Lägg till egna kategorier. En post kan ha högst två.</p>${categories.map(c=>`<div class="service-row category-row"><strong>${escapeHTML(c)}</strong><button class="danger" data-remove-category="${escapeHTML(c)}">Ta bort</button></div>`).join('')}<label class="field" for="categoryName">Ny kategori</label><input id="categoryName" maxlength="70" placeholder="T.ex. Historiskt drama"><button class="full" id="addCategory">+ Lägg till kategori</button></div>`;
@@ -285,6 +381,7 @@ function renderEdit(){let e=editing;app.innerHTML=`<div class="panel">${photoURL
  $('save').onclick=async()=>{remember();if(!draft.service&&draftStatus!=='pending'&&(!e||e.service))return notify('Välj en tjänst');if(!photoBlob&&!draft.title.trim())return notify('Ange en titel för program utan foto');if(draftStatus!=='pending'&&draft.year===null)return notify('Välj utgivningsår eller Okänt år');if(draftStatus!=='pending'&&draft.durationMinutes===null)return notify('Välj längd eller Okänd längd');if($('durationHours').value==='0'&&$('durationMins').value==='0')return notify('Välj en längd större än noll eller Okänd längd');let obj={id:e?.id||uid(),title:draft.title.trim(),service:draft.service,note:draft.note.trim(),photo:photoBlob||null,status:draftStatus,active:draftStatus==='active',created:e?.created||Date.now(),categories:draft.categories,year:draft.year,durationMinutes:draft.durationMinutes,statusChanged:!e||draftStatus!==statusOf(e)?Date.now():e.statusChanged??null,rating:ratingOf(e)};let btn=$('save');btn.disabled=true;try{if(e && photoBlob===e.photo){await transact('entryEdits','readwrite',s=>s.put({...entryEdits.get(e.id),id:e.id,title:obj.title,service:obj.service,note:obj.note,status:obj.status,active:obj.active,categories:obj.categories,year:obj.year,durationMinutes:obj.durationMinutes,statusChanged:obj.statusChanged,rating:obj.rating}));}else{await new Promise((resolve,reject)=>{let tx=db.transaction(['entries','entryEdits'],'readwrite');tx.objectStore('entries').put(obj);if(e)tx.objectStore('entryEdits').delete(e.id);tx.oncomplete=()=>{markChanged();resolve()};tx.onabort=()=>reject(tx.error);tx.onerror=()=>reject(tx.error)})}await refresh();editing=null;releasePreview();photoBlob=null;if(!e||filter!=='all'&&filter!==draftStatus)filter=draftStatus;const position=editPosition;editPosition=null;
  navigate(editReturn,position);if(!e)positionNewEntry(obj.id);
  if(e&&editReturn==='search'&&!findVisibleRow(obj.id))notify('Sparat! Posten matchar inte längre sökningen');
+ else if(e&&editReturn==='list'&&!findVisibleRow(obj.id))notify('Sparat! Posten matchar inte längre urvalet');
  else notify('Sparat!')}catch(err){btn.disabled=false;console.error(err);notify(err?.name==='QuotaExceededError'?'Lagringsutrymmet är fullt. Din tidigare post finns kvar.':'Kunde inte spara. Försök igen.')}}}
 function blobToDataURL(blob){return new Promise((resolve,reject)=>{let r=new FileReader();r.onload=()=>resolve(r.result);r.onerror=()=>reject(r.error);r.readAsDataURL(blob)})}
 function dataURLToBlob(value){if(typeof value!=='string'||!/^data:image\/(jpeg|png|webp);base64,[A-Za-z0-9+/=]+$/.test(value))throw Error('Ogiltig bild i säkerhetskopian');let parts=value.split(','),bytes=atob(parts[1]),array=new Uint8Array(bytes.length);for(let i=0;i<bytes.length;i++)array[i]=bytes.charCodeAt(i);return new Blob([array],{type:parts[0].slice(5).split(';')[0]})}
@@ -301,8 +398,45 @@ async function importBackup(file){let btn=$('importButton');btn.disabled=true;tr
  for(const c of cats)if(!catNames.includes(c))catNames.push(c);
  restored.push({categories:cats,year,durationMinutes:duration,statusChanged:changed,rating,id:e.id,title:e.title,service:e.service,note:e.note,status:statusOf(e),active:statusOf(e)==='active',created:e.created,photo:e.photo===null?null:dataURLToBlob(e.photo)});if(e.service&&!names.includes(e.service))names.push(e.service)}if(new Set(restored.map(x=>x.id)).size!==restored.length)throw Error('Dubbletter i säkerhetskopian');if(!confirm('Återställa '+restored.length+' program? Detta ERSÄTTER alla program, tjänster och kategorier som finns i appen nu. Fortsätt bara om du har en säkerhetskopia.'))return;
  await new Promise((resolve,reject)=>{let tx=db.transaction(['entries','services','entryEdits','categories'],'readwrite');tx.objectStore('entries').clear();tx.objectStore('services').clear();tx.objectStore('entryEdits').clear();tx.objectStore('categories').clear();for(const name of catNames)tx.objectStore('categories').put({name});for(let name of names)tx.objectStore('services').put({name});for(let e of restored)tx.objectStore('entries').put(e);tx.oncomplete=()=>{markChanged();resolve()};tx.onerror=()=>reject(tx.error);tx.onabort=()=>reject(tx.error||Error('Avbruten import'))});await refresh();navigate('list');notify('Säkerhetskopian återställd!')}catch(err){console.error(err);notify('Import misslyckades: '+(err?.message||'okänt fel')+'. Tidigare data ska vara kvar.')}finally{if($('importButton'))$('importButton').disabled=false}}
+function fmtBytes(bytes){
+ if(!Number.isFinite(bytes)||bytes<0)return 'Okänt';
+ const unit=bytes>=1e9?['GB',1e9]:bytes>=1e6?['MB',1e6]:bytes>=1e3?['kB',1e3]:['byte',1];
+ return (bytes/unit[1]).toLocaleString('sv-SE',{maximumFractionDigits:unit[1]===1?0:1})+' '+unit[0];
+}
+function databaseStats(items,serviceNames,categoryNames){
+ const byStatus={active:0,rest:0,done:0,pending:0},byYear=new Map(),doneYears=new Map();
+ let photos=0,imageBytes=0,largest=null,encodedBytes=0;
+ const records=items.map(e=>{
+  byStatus[statusOf(e)]++;
+  const created=new Date(e.created),year=Number.isFinite(created.getTime())?String(created.getFullYear()):'Okänt datum';
+  byYear.set(year,(byYear.get(year)||0)+1);
+  if(statusOf(e)==='done'){const y=knownClassificationDate(e)?String(new Date(e.statusChanged).getFullYear()):'Okänt datum';doneYears.set(y,(doneYears.get(y)||0)+1)}
+  if(e.photo){photos++;imageBytes+=e.photo.size;if(!largest||e.photo.size>largest.photo.size)largest=e;
+   // Replace JSON null with a quoted data URL. Base64 length is four per three bytes.
+   encodedBytes+=4*Math.ceil(e.photo.size/3)+('data:'+e.photo.type+';base64,').length+2-4}
+  return {id:e.id,title:e.title||'',service:e.service||'',note:e.note||'',status:statusOf(e),active:statusOf(e)==='active',created:e.created,categories:categoryOf(e),year:e.year??null,durationMinutes:e.durationMinutes??null,statusChanged:e.statusChanged??null,rating:ratingOf(e),photo:null};
+ });
+ const exportBytes=new TextEncoder().encode(JSON.stringify({format:'VadSagJag-backup',version:2,categories:categoryNames,exported:new Date().toISOString(),services:serviceNames,entries:records})).length+encodedBytes;
+ return {total:items.length,photos,imageBytes,largest,exportBytes,byStatus,byYear,doneYears};
+}
+function renderDataInfo(){
+ const stats=databaseStats(entries,services,categories);
+ const line=(label,value)=>`<div class="info-row"><span>${escapeHTML(label)}</span><strong>${escapeHTML(value)}</strong></div>`;
+ const years=map=>[...map.entries()].sort((a,b)=>a[0]==='Okänt datum'?1:b[0]==='Okänt datum'?-1:Number(b[0])-Number(a[0])).map(([y,n])=>line(y,n)).join('')||'<p class="muted">Inga poster ännu.</p>';
+ app.innerHTML=`<div class="panel"><h2>Lagring</h2>${line('Antal kom-ihåg-poster',stats.total)}${line('Antal egna bilder',stats.photos)}${line('Bildlagring – faktisk storlek',fmtBytes(stats.imageBytes))}${line('Största bild',stats.largest?fmtBytes(stats.largest.photo.size):'Ingen bild')}${stats.largest?`<p class="muted info-largest">${escapeHTML(stats.largest.title||'Utan titel')}</p>`:''}${line('Beräknad säkerhetskopia',fmtBytes(stats.exportBytes))}${line('Snitt per post (export)',stats.total?fmtBytes(stats.exportBytes/stats.total):'–')}<p class="muted">Bildstorleken mäts direkt i databasen. Exportstorleken är ett beräknat värde inklusive bildkodning och text.</p><h2>Webblagring</h2><div id="storageInfo"><p class="muted">Läser webbläsarens uppgifter…</p></div><p class="muted">Webbläsarens värden är uppskattningar för webbplatsen, inklusive eventuell cache. Ledigt utrymme enligt kvoten är inte en garanti för tillgängligt diskutrymme. Säkerhetskopiera som vanligt.</p></div><div class="panel"><h2>Poster per klassificering</h2>${Object.keys(labels).map(k=>line(labels[k],stats.byStatus[k])).join('')}<h2>Registrerade per år</h2>${years(stats.byYear)}<h2>Klara per klassificeringsår</h2>${years(stats.doneYears)}</div><button class="full secondary" id="dataBack">Till menyn</button>`;
+ $('dataBack').onclick=()=>navigate('menu');
+ const target=$('storageInfo');
+ (async()=>{
+  let estimate=null,persistent=null;
+  try{if(navigator.storage?.estimate)estimate=await navigator.storage.estimate()}catch(err){}
+  try{if(navigator.storage?.persisted)persistent=await navigator.storage.persisted()}catch(err){}
+  if(!target.isConnected)return;
+  const usage=estimate?.usage,quota=estimate?.quota;
+  target.innerHTML=line('Webbplatsens uppskattade lagring',fmtBytes(usage))+line('Uppskattad lagringskvot',fmtBytes(quota))+line('Återstående enligt kvot',Number.isFinite(usage)&&Number.isFinite(quota)?fmtBytes(Math.max(0,quota-usage)):'Okänt')+line('Beständig webblagring',persistent===true?'Beviljad':persistent===false?'Inte beviljad':'Okänt');
+ })();
+}
 function renderBackup(){app.innerHTML='<div class="panel"><h2>Spara en säkerhetskopia</h2><p>Exportera alla dina program, fotografier, tjänster, kategorier, betyg och noteringar till en fil. Spara gärna filen i iCloud Drive eller på datorn.</p><p class="hint">På iPhone: välj <strong>Spara i Filer</strong> i delningsmenyn, välj gärna iCloud Drive och tryck på Spara.</p><button class="full" id="exportBackup">Exportera säkerhetskopia</button><h2>Påminnelse</h2><p id="lastBackup"></p><label class="field" for="backupInterval">Påminnelseintervall</label><select id="backupInterval"><option value="3">Var 3:e dag</option><option value="7">Var 7:e dag</option><option value="14">Var 14:e dag</option><option value="30">Var 30:e dag</option><option value="0">Ingen påminnelse</option></select><p class="muted">Påminner endast om informationen har ändrats. Exportdatum är inte en garanti för att filen har sparats.</p><h2>Återställ från fil</h2><p class="muted"><strong>Varning:</strong> En återställning ersätter alla program, tjänster och kategorier som finns i appen. Gör en export först.</p><input type="file" id="backupFile" accept=".json,application/json" aria-label="Välj säkerhetskopia"><button class="full secondary" id="importButton">Importera säkerhetskopia</button></div>';$('lastBackup').textContent=reminder.last?'Senaste export: '+new Date(reminder.last).toLocaleString('sv-SE'):'Ingen export registrerad ännu.';$('backupInterval').value=String(reminder.interval);$('backupInterval').onchange=e=>{reminder.interval=Number(e.target.value);reminder.snooze=0;saveReminder()};$('exportBackup').onclick=exportBackup;$('importButton').onclick=()=>{let file=$('backupFile').files?.[0];if(!file)return notify('Välj först en säkerhetskopia');importBackup(file)}}
-function renderHelp(){app.innerHTML=`<div class="panel"><h2>Kom ihåg dina serier och TV-program</h2><h2>Funktioner</h2><h3>Hantera tjänster</h3><p>En tjänst är t.ex. Netflix eller SVT Play. Den används för att koppla ett program till en viss tjänst. En tjänst kan inte tas bort om det finns kopplade kom-ihåg-poster.</p><h3>Hantera kategorier</h3><p>Registrera dina egna kategorier, till exempel Komedi eller Drama. Välj upp till två när du registrerar eller ändrar en post. En kategori kan inte tas bort om den används.</p><h3>Hantera kom-ihåg-poster</h3><p>Visar hemskärmen/listan, se nedan.</p><h3>Registrera nytt kom-ihåg</h3><p>Samma funktion som + på hemskärmen. Ett kom-ihåg kan vara en serie, ett TV-program, en film etc. och bör ha en bild från TV-skärmen där programmets titel syns. Bilden kan beskäras. Ange gärna en titel, välj tjänst, upp till två kategorier, utgivningsår, längd och eventuella noteringar. År och längd anges eller markeras som okända (Vilande får lämnas tomt). När posten sparats visas listan positionerad till den nya posten, med rätt klassificering och tjänstegrupp om sortering per tjänst är vald.</p><p>Du kan också registrera ett Vilande kom-ihåg som kräver mer information innan det kan göras till PåG. Det behöver inget foto eller vald tjänst, utan använder en systembild och Okänd tjänst. Ange en titel och gärna en notering för senare förfining.</p><h3>Säkerhetskopiera</h3><p>All information lagras lokalt i din telefon och kan försvinna om du exempelvis tar bort webbplatsdata. Exportera därför informationen till en säkerhetskopieringsfil och spara den på telefonen eller i molnet. Exporten görs manuellt. Du får en påminnelse enligt valt intervall om data har förändrats.</p><h2>Hemskärmen/Listan</h2><p>Här visas registrerade kom-ihåg-poster med olika filter (Aktiv som standard). Posterna visas med bild, eventuell titel, datum och noteringar. Tryck på bilden för att förstora den, ändra klassificering eller dela informationen, exempelvis via ett meddelande.</p><p>Kom-ihåg-poster kan ändras och tas bort genom att svepa vänster.</p><h3>Sök</h3><p>Tryck på förstoringsglaset. Sök på titel, tjänst, notering eller kategori och välj vid behov en kategori i vänsterkolumnen. Resultaten visas till höger oavsett klassificering. Tryck på bilden för att förstora den, ändra klassificering eller dela posten. Tryck på texten under bilden för att visa knapparna Ändra och Ta bort.</p><p>Tryck på Topp i navigeringsraden för att gå till början av listan eller sökresultatet.</p><h3>Klassificeringar</h3><p>Datumet visar när status senast valdes eller ändrades. För äldre poster är datumet okänt tills en klassificering görs.</p><p class="hint status-rest"><strong>PåG – Vit</strong><br>Kom-ihåg som väntar på att ses.</p><p class="hint status-active"><strong>Aktiv – Ljusröd</strong><br>Kom-ihåg som du har börjat se.</p><p class="hint status-done"><strong>Klar – Grön</strong><br>Kom-ihåg som du har avslutat. När du markerar som Klar kan du välja minus, ett till fem plus eller inget betyg. Tryck på Markera som Klar igen för att ändra betyget. Betyget sparas separat och visas endast för Klar. Om du byter status behålls betyget tills nästa gång du väljer Klar.</p><p class="hint status-pending"><strong>Vilande – Gul</strong><br>Kom-ihåg som ska undersökas vidare.</p><button class="full secondary" id="helpBack">Till menyn</button></div>`;$('helpBack').onclick=()=>navigate('menu')}
+function renderHelp(){app.innerHTML=`<div class="panel"><h2>Kom ihåg dina serier och TV-program</h2><h2>Funktioner</h2><h3>Hantera tjänster</h3><p>En tjänst är t.ex. Netflix eller SVT Play. Den används för att koppla ett program till en viss tjänst. En tjänst kan inte tas bort om det finns kopplade kom-ihåg-poster.</p><h3>Hantera kategorier</h3><p>Registrera dina egna kategorier, till exempel Komedi eller Drama. Välj upp till två när du registrerar eller ändrar en post. En kategori kan inte tas bort om den används.</p><h3>Hantera kom-ihåg-poster</h3><p>Visar hemskärmen/listan, se nedan.</p><h3>Registrera nytt kom-ihåg</h3><p>Samma funktion som + på hemskärmen. Ett kom-ihåg kan vara en serie, ett TV-program, en film etc. och bör ha en bild från TV-skärmen där programmets titel syns. Bilden kan beskäras. Ange gärna en titel, välj tjänst, upp till två kategorier, utgivningsår, längd och eventuella noteringar. År och längd anges eller markeras som okända (Vilande får lämnas tomt). När posten sparats visas listan positionerad till den nya posten, med rätt klassificering och tjänstegrupp om sortering per tjänst är vald.</p><p>Du kan också registrera ett Vilande kom-ihåg som kräver mer information innan det kan göras till PåG. Det behöver inget foto eller vald tjänst, utan använder en systembild och Okänd tjänst. Ange en titel och gärna en notering för senare förfining.</p><h3>Databasinformation</h3><p>Visar antal poster, bildstorlek, beräknad säkerhetskopia, status- och årsstatistik samt webbläsarens uppskattade lagring och kvot.</p><h3>Säkerhetskopiera</h3><p>All information lagras lokalt i din telefon och kan försvinna om du exempelvis tar bort webbplatsdata. Exportera därför informationen till en säkerhetskopieringsfil och spara den på telefonen eller i molnet. Exporten görs manuellt. Du får en påminnelse enligt valt intervall om data har förändrats.</p><h2>Hemskärmen/Listan</h2><p>Här visas registrerade kom-ihåg-poster med olika filter (Aktiv som standard). Posterna visas med bild, eventuell titel, datum och noteringar. Tryck på bilden för att förstora den, ändra klassificering eller dela informationen, exempelvis via ett meddelande.</p><p>Kom-ihåg-poster kan ändras och tas bort genom att svepa vänster.</p><p>Listan och sökresultatet visar 25 poster i taget och laddar fler när du skrollar. Välj Klar för att begränsa listan till ett år, senaste 30 dagarna, senaste 12 månaderna eller okänt klassificeringsdatum. Inga poster tas bort av tidsfiltret.</p><h3>Sök</h3><p>Tryck på förstoringsglaset. Sök på titel, tjänst, notering eller kategori och välj vid behov en kategori i vänsterkolumnen. Resultaten visas till höger oavsett klassificering när Alla år är valt. Välj en annan tidsperiod för att endast söka bland program som markerats som Klar under perioden. Tryck på bilden för att förstora den, ändra klassificering eller dela posten. Tryck på texten under bilden för att visa knapparna Ändra och Ta bort.</p><p>Tryck på Topp i navigeringsraden för att gå till början av listan eller sökresultatet.</p><h3>Klassificeringar</h3><p>Datumet visar när status senast valdes eller ändrades. För äldre poster är datumet okänt tills en klassificering görs.</p><p class="hint status-rest"><strong>PåG – Vit</strong><br>Kom-ihåg som väntar på att ses.</p><p class="hint status-active"><strong>Aktiv – Ljusröd</strong><br>Kom-ihåg som du har börjat se.</p><p class="hint status-done"><strong>Klar – Grön</strong><br>Kom-ihåg som du har avslutat. När du markerar som Klar kan du välja minus, ett till fem plus eller inget betyg. Tryck på Markera som Klar igen för att ändra betyget. Betyget sparas separat och visas endast för Klar. Om du byter status behålls betyget tills nästa gång du väljer Klar.</p><p class="hint status-pending"><strong>Vilande – Gul</strong><br>Kom-ihåg som ska undersökas vidare.</p><button class="full secondary" id="helpBack">Till menyn</button></div>`;$('helpBack').onclick=()=>navigate('menu')}
 function renderAbout(){app.innerHTML=`<div class="panel"><h2>VadSågJag</h2><p><strong>Version ${APP_VERSION}</strong></p><p>Kom ihåg dina serier och TV-program.</p><p>Programbilder, noteringar och tjänster sparas lokalt i denna webbläsarapp, med IndexedDB. Inget skickas till någon server.</p><p><strong>Viktigt:</strong> Om du raderar webbplatsdata eller tar bort appen kan uppgifterna försvinna. Använd Säkerhetskopiera i menyn för att spara en kopia av dina program och bilder.</p><p>Installera på iPhone: öppna appens HTTPS-adress i Safari, tryck på Dela och välj Lägg till på hemskärmen.</p><p>Appen fungerar offline efter att den har laddats in och installerats korrekt.</p></div>`}
 $('back').onclick=()=>{if(screen==='edit'){releasePreview();navigate(editReturn,editPosition);editing=null;editPosition=null}else navigate('list')};$('navTop').onclick=scrollTopOfView;$('searchBtn').onclick=()=>navigate('search');$('menuBtn').onclick=()=>navigate('menu');$('fab').onclick=startNew;$('navList').onclick=()=>navigate('list');$('navMenu').onclick=()=>navigate('menu');
 (async()=>{try{db=await openDB();let ss=await transact('services','readonly',s=>s.getAll());if(!ss.length)for(let name of defaults)await transact('services','readwrite',s=>s.put({name}));await refresh();render();if('serviceWorker'in navigator)navigator.serviceWorker.register('./sw.js').catch(()=>{})}catch(err){app.innerHTML='<div class="panel"><h2>Lagring är inte tillgänglig</h2><p>Öppna appen i Safari via en HTTPS-adress och tillåt webbplatsdata.</p></div>';console.error(err)}})();
