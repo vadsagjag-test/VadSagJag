@@ -1,5 +1,5 @@
 'use strict';
-const APP_VERSION='1.0.1';
+const APP_VERSION='1.0.2';
 const $=id=>document.getElementById(id), app=$('app');
 const defaults=['Netflix','TV4 Play','SVT Play','Max'];
 const defaultCategories=[t("text.action"),t("text.children_family"),t("text.documentary"),t("text.drama"),t("text.comedy"),t("text.crime"),t("text.romance"),t("text.science_fiction"),t("text.horror"),t("text.thriller"),t("text.adventure")];
@@ -87,8 +87,12 @@ const labels={get active(){return t("status.active")},get rest(){return t("statu
 const statusOf=e=>Object.hasOwn(labels,e.status)?e.status:e.active===true?'active':'rest';
 const validRating=r=>r===null||Number.isInteger(r)&&(r===-1||r>=1&&r<=5);
 const ratingOf=e=>validRating(e?.rating)?e.rating:null;
-const ratingText=r=>r===null?t("text.no_rating"):r===-1?'−':r+'+';
-function ratingIcons(r){return r===null?'':`<span class="rating-icons" role="img" aria-label="${escapeHTML(t("text.rating"))}${ratingText(r)}">${Array.from({length:Math.abs(r)},()=>`<span class="rating-dot" aria-hidden="true">${r===-1?'−':'+'}</span>`).join('')}</span>`}
+const ratingText=r=>r===null?t("text.no_rating"):r===-1?t("rating.thumbDown"):t(r===1?"rating.thumbUpOne":"rating.thumbUpMany",{count:r});
+const ratingShareText=r=>r===null?'':r===-1?'👎':'👍'.repeat(r);
+function thumbIcon(down=false){
+ return `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><g${down?' transform="translate(0 24) scale(1 -1)"':''}><path d="M7 10v10H4a2 2 0 0 1-2-2v-6a2 2 0 0 1 2-2h3Z"/><path d="M7 10l5-8a3 3 0 0 1 3 3l-1 4h6a2 2 0 0 1 2 2.4l-1.6 7A2 2 0 0 1 18.5 20H7"/></g></svg>`;
+}
+function ratingIcons(r){return r===null?'':`<span class="rating-icons" role="img" aria-label="${escapeHTML(t("text.rating")+ratingText(r))}">${Array.from({length:Math.abs(r)},()=>`<span class="rating-dot" aria-hidden="true">${thumbIcon(r===-1)}</span>`).join('')}</span>`;}
 function visibleRating(e){return statusOf(e)==='done'?ratingIcons(ratingOf(e)):''}
 /* IMDb information is optional and stored independently of the user's own rating. */
 const imdbRatingOf=e=>typeof e?.imdbRating==='number'&&Number.isFinite(e.imdbRating)&&e.imdbRating>=1&&e.imdbRating<=10&&Math.abs(e.imdbRating*10-Math.round(e.imdbRating*10))<1e-8?e.imdbRating:null;
@@ -325,7 +329,7 @@ function chooseRating(e,parent){
   let selected=ratingOf(e);
   const overlay=document.createElement('div');overlay.className='photo-overlay rating-overlay';
   overlay.setAttribute('role','dialog');overlay.setAttribute('aria-modal','true');overlay.setAttribute('aria-labelledby','ratingHeading');
-  overlay.innerHTML=`<div class="photo-modal rating-modal"><div class="photo-head"><h2 id="ratingHeading">${escapeHTML(t("text.rate_the_programme"))}</h2></div><p class="muted">${escapeHTML(t("text.what_did_you_think_of"))}${escapeHTML(e.title||t("text.the_programme"))}?</p><div class="rating-options">${[-1,1,2,3,4,5,null].map(r=>`<button class="secondary rating-option" data-rating="${r===null?'none':r}" aria-label="${r===null?t("text.no_rating"):t("text.rating")+ratingText(r)}" aria-pressed="${r===selected}">${r===null?t("text.no_rating"):ratingIcons(r)}</button>`).join('')}</div><button class="full" id="saveRating">${escapeHTML(t("text.save_as_watched"))}</button><button class="full secondary" id="cancelRating">${escapeHTML(t("action.cancel"))}</button></div>`;
+  overlay.innerHTML=`<div class="photo-modal rating-modal"><div class="photo-head"><h2 id="ratingHeading">${escapeHTML(t("text.rate_the_programme"))}</h2></div><p class="muted">${escapeHTML(t("text.what_did_you_think_of"))}${escapeHTML(e.title||t("text.the_programme"))}?</p><div class="rating-options">${[-1,1,2,3,4,5,null].map(r=>`<button class="secondary rating-option" data-rating="${r===null?'none':r}" aria-label="${escapeHTML(r===null?t("text.no_rating"):t("text.rating")+ratingText(r))}" aria-pressed="${r===selected}">${r===null?t("text.no_rating"):ratingIcons(r)}</button>`).join('')}</div><button class="full" id="saveRating">${escapeHTML(t("text.save_as_watched"))}</button><button class="full secondary" id="cancelRating">${escapeHTML(t("action.cancel"))}</button></div>`;
   parent.inert=true;document.body.append(overlay);
   const options=[...overlay.querySelectorAll('[data-rating]')];
   let closed=false;
@@ -368,7 +372,7 @@ function showPhoto(id){
  overlay.onclick=ev=>{if(ev.target===overlay)close()};
  overlay.querySelector('#closePhoto').focus();
 }
-async function shareEntry(e){const text=[e.title||t("text.programme_recommendation"),e.service||t("text.unknown_service"),metaText(e),tmdbText(e)?'TMDB: '+tmdbText(e):'',imdbText(e)?'IMDb: '+imdbText(e):'',statusOf(e)==='done'&&ratingOf(e)!==null?t("text.rating_2")+ratingText(ratingOf(e)):'',e.note].filter(Boolean).join(' – ');try{let file=e.photo?new File([e.photo],'VadSagJag.'+(e.photo.type==='image/png'?'png':e.photo.type==='image/webp'?'webp':'jpg'),{type:e.photo.type}):null;if(file&&navigator.canShare?.({files:[file],text}))await navigator.share({files:[file],text});else if(navigator.share){if(file&&!confirm(t("text.image_sharing_is_not_supported_here_share_text_only")))return;await navigator.share({text})}else{await navigator.clipboard.writeText(text);notify(t("text.text_copied_paste_it_into_messages"))}}catch(err){if(err.name!=='AbortError')notify(t("text.could_not_share_programme"))}}
+async function shareEntry(e){const text=[e.title||t("text.programme_recommendation"),e.service||t("text.unknown_service"),metaText(e),tmdbText(e)?'TMDB: '+tmdbText(e):'',imdbText(e)?'IMDb: '+imdbText(e):'',statusOf(e)==='done'&&ratingOf(e)!==null?t("text.rating_2")+ratingShareText(ratingOf(e)):'',e.note].filter(Boolean).join(' – ');try{let file=e.photo?new File([e.photo],'VadSagJag.'+(e.photo.type==='image/png'?'png':e.photo.type==='image/webp'?'webp':'jpg'),{type:e.photo.type}):null;if(file&&navigator.canShare?.({files:[file],text}))await navigator.share({files:[file],text});else if(navigator.share){if(file&&!confirm(t("text.image_sharing_is_not_supported_here_share_text_only")))return;await navigator.share({text})}else{await navigator.clipboard.writeText(text);notify(t("text.text_copied_paste_it_into_messages"))}}catch(err){if(err.name!=='AbortError')notify(t("text.could_not_share_programme"))}}
 function updateChrome(){
  document.documentElement.lang=uiLanguage();
  const texts={navListLabel:'nav.list',navTopLabel:'nav.top',navMenuLabel:'nav.menu'};

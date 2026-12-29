@@ -350,7 +350,7 @@ globalThis.VSG_LANGUAGE_FILES.sv = {
   "text.swipe_left_to_edit_or_delete_entries": "Kom-ihåg-poster kan ändras och tas bort genom att svepa vänster.",
   "text.the_list_and_search_results_show_25_entries_at_a_time_and_load_mo": "Listan och sökresultatet visar 25 poster i taget och laddar fler när du skrollar. Välj Klar för att begränsa listan till ett år, senaste 30 dagarna, senaste 12 månaderna eller okänt klassificeringsdatum. Inga poster tas bort av tidsfiltret.",
   "nav.search": "Sök",
-  "text.tap_the_magnifying_glass_search_by_title_service_notes_or_categor": "Tryck på förstoringsglaset. Sök på titel, tjänst, notering eller kategori och välj vid behov en kategori i vänsterkolumnen. Resultaten visas till höger oavsett klassificering när Alla år är valt. TMDB-betyg visar poster med TMDB-betyg i fallande ordning. IMDb-betyg visas som ett separat sökalternativ om minst en post har IMDb-betyg. Egna betyg visar alla poster med sparat eget betyg (5+ till 1+, därefter minus); även tidigare betyg för poster som bytt status visas i detta urval. Betygssorteringen kombineras med söktext, kategori och tidsurval. Tryck på aktiv betygsknapp igen för att avaktivera den. Välj en annan tidsperiod för att endast söka bland program som markerats som Klar under perioden. Tryck på bilden för att förstora den, ändra klassificering eller dela posten. Tryck på texten under bilden för att visa knapparna Ändra och Ta bort.",
+  "text.tap_the_magnifying_glass_search_by_title_service_notes_or_categor": "Tryck på förstoringsglaset. Sök på titel, tjänst, notering eller kategori och välj vid behov en kategori i vänsterkolumnen. Resultaten visas till höger oavsett klassificering när Alla år är valt. TMDB-betyg visar poster med TMDB-betyg i fallande ordning. IMDb-betyg visas som ett separat sökalternativ om minst en post har IMDb-betyg. Egna betyg visar alla poster med sparat eget betyg (fem tummar upp ned till en tumme upp, därefter tumme ner); även tidigare betyg för poster som bytt status visas i detta urval. Betygssorteringen kombineras med söktext, kategori och tidsurval. Tryck på aktiv betygsknapp igen för att avaktivera den. Välj en annan tidsperiod för att endast söka bland program som markerats som Klar under perioden. Tryck på bilden för att förstora den, ändra klassificering eller dela posten. Tryck på texten under bilden för att visa knapparna Ändra och Ta bort.",
   "text.tap_select_next_to_the_result_count_to_select_one_or_more_entries": "Tryck på Välj bredvid antalet träffar för att markera en eller flera poster. Välj alla markerar alla aktuella träffar, även dem som inte visas ännu. Markeringar behålls om du ändrar sökningen. Tryck på Dela för att skapa en delningsfil med valda poster, bilder och noteringar. Mottagaren använder Importera delning i menyn. Tryck på Avbryt för att lämna markeringsläget.",
   "text.tap_top_in_the_navigation_bar_to_go_to_the_start_of_the_list_or_s": "Tryck på Topp i navigeringsraden för att gå till början av listan eller sökresultatet.",
   "text.statuses": "Klassificeringar",
@@ -360,7 +360,7 @@ globalThis.VSG_LANGUAGE_FILES.sv = {
   "text.watching_light_red": "Aktiv – Ljusröd",
   "text.entries_you_have_started_watching": "Kom-ihåg som du har börjat se.",
   "text.watched_green": "Klar – Grön",
-  "text.entries_you_have_finished_watching_when_marking_as_watched_choose": "Kom-ihåg som du har avslutat. När du markerar som Klar kan du välja minus, ett till fem plus eller inget betyg. Tryck på Markera som Klar igen för att ändra betyget. Betyget sparas separat och visas normalt endast för Klar, men även i sökurvalet Egna betyg. Om du byter status behålls betyget tills nästa gång du väljer Klar.",
+  "text.entries_you_have_finished_watching_when_marking_as_watched_choose": "Kom-ihåg som du har avslutat. När du markerar som Klar kan du välja en tumme ner, en till fem tummar upp eller inget betyg. Tryck på Markera som Klar igen för att ändra betyget. Betyget sparas separat och visas normalt endast för Klar, men även i sökurvalet Egna betyg. Om du byter status behålls betyget tills nästa gång du väljer Klar.",
   "text.to_investigate_yellow": "Vilande – Gul",
   "text.entries_to_investigate_later": "Kom-ihåg som ska undersökas vidare.",
   "text.check_your_tmdb_key": "Kontrollera din TMDB-nyckel.",
@@ -434,5 +434,8 @@ globalThis.VSG_LANGUAGE_FILES.sv = {
   "language.helpHeading": "Språk",
   "language.helpText": "Välj Språk i menyn för svenska, engelska eller automatiskt språkval. Appens fasta texter ändras; dina sparade uppgifter påverkas inte.",
   "language.optionSv": "Svenska / Swedish",
-  "language.optionEn": "English / Engelska"
+  "language.optionEn": "English / Engelska",
+  "rating.thumbDown": "Tumme ner",
+  "rating.thumbUpOne": "1 tumme upp",
+  "rating.thumbUpMany": "{count} tummar upp"
 };

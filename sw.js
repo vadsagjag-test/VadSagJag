@@ -1,5 +1,5 @@
-const CACHE='vadsagjag-v1-0-1';
-const FILES=['./','./index.html','./app.js?v=1.0.1','./lang-sv.js?v=1.0.1','./lang-en.js?v=1.0.1','./i18n.js?v=1.0.1','./manifest.webmanifest','./icon-192.png','./icon-512.png'];
+const CACHE='vadsagjag-v1-0-2';
+const FILES=['./','./index.html','./app.js?v=1.0.2','./lang-sv.js?v=1.0.2','./lang-en.js?v=1.0.2','./i18n.js?v=1.0.2','./manifest.webmanifest','./icon-192.png','./icon-512.png'];
 self.addEventListener('install',event=>event.waitUntil(caches.open(CACHE).then(cache=>cache.addAll(FILES)).then(()=>self.skipWaiting())));
 self.addEventListener('activate',event=>event.waitUntil(Promise.all([caches.keys().then(keys=>Promise.all(keys.filter(key=>key!==CACHE).map(key=>caches.delete(key)))),self.clients.claim()])));
 self.addEventListener('fetch',event=>{
